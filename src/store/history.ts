@@ -2,12 +2,14 @@ import type { DailyModifierId } from '../lib/daily'
 import { LADDER_RUNGS } from '../lib/ladder'
 
 const KEY = 'padlab-history-v1'
+const RUN_PREFIX = 'padlab-history-run:'
 export const HISTORY_LIMIT = 60
 const VARIANTS: DailyModifierId[] = ['standard', 'tempo-up', 'clean', 'fade', 'tight']
 const TEMPOS: readonly number[] = [100, ...LADDER_RUNGS]
 
 /** Full-chart Play runs only. Practice, focus drills and aborted runs never enter this history. */
 export interface PerformanceRun {
+  id?: string
   lessonId: string
   completedAt: string
   tempoPct: number
@@ -34,6 +36,7 @@ function sanitizeHistory(value: unknown): PerformanceRun[] {
       || !integer(r.accuracy, 0, 100) || !integer(r.total, 1, 100_000)
       || !integer(r.maxCombo, 0, r.total) || !integer(r.misses, 0, r.total)) continue
     runs.push({
+      ...(typeof r.id === 'string' && r.id.length > 0 && r.id.length <= 100 ? { id: r.id } : {}),
       lessonId: r.lessonId,
       completedAt: new Date(r.completedAt).toISOString(),
       tempoPct: r.tempoPct,
@@ -50,7 +53,14 @@ function sanitizeHistory(value: unknown): PerformanceRun[] {
 export function loadHistory(): PerformanceRun[] {
   try {
     if (typeof localStorage === 'undefined') return []
-    return sanitizeHistory(JSON.parse(localStorage.getItem(KEY) ?? 'null'))
+    const runs: PerformanceRun[] = []
+    try { runs.push(...sanitizeHistory(JSON.parse(localStorage.getItem(KEY) ?? 'null'))) } catch { /* legacy data */ }
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key?.startsWith(RUN_PREFIX)) continue
+      try { runs.push(...sanitizeHistory([JSON.parse(localStorage.getItem(key) ?? 'null')])) } catch { /* ignore one damaged record */ }
+    }
+    return recentRuns(runs)
   } catch {
     return []
   }
@@ -62,12 +72,39 @@ export function comparableRuns(history: PerformanceRun[], run: Pick<PerformanceR
     && r.variant === run.variant && r.total === run.total)
 }
 
+function runKey(run: PerformanceRun): string {
+  // Records created before run IDs retain a deterministic identity through migration.
+  return RUN_PREFIX + (run.id ?? JSON.stringify([run.lessonId, run.completedAt, run.tempoPct, run.variant,
+    run.accuracy, run.maxCombo, run.misses, run.total]))
+}
+
+function recentRuns(runs: PerformanceRun[]): PerformanceRun[] {
+  return sanitizeHistory([...new Map(runs.map(run => [runKey(run), run])).values()])
+}
+
 export function savePerformance(run: PerformanceRun, history: PerformanceRun[]): PerformanceRun[] {
-  const next = sanitizeHistory([...history, run])
+  const next = recentRuns([...loadHistory(), ...history, run])
   try {
-    localStorage.setItem(KEY, JSON.stringify(next))
+    // Independent runs have different keys even when two tabs finish simultaneously.
+    const keep = new Set(next.map(runKey))
+    for (const entry of next) {
+      const key = runKey(entry)
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(entry))
+    }
+    // Never prune a concurrent run that is newer than this tab's retention window.
+    if (next.length === HISTORY_LIMIT) {
+      const expired: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i)
+        if (!key?.startsWith(RUN_PREFIX) || keep.has(key)) continue
+        const entry = JSON.parse(localStorage.getItem(key) ?? 'null')
+        if (entry?.completedAt < next[0].completedAt) expired.push(key)
+      }
+      for (const key of expired) localStorage.removeItem(key)
+    }
+    localStorage.removeItem(KEY)
   } catch {
-    // Keep the current visit's history usable even when browser storage is unavailable.
+    // Keep the current visit's history usable when browser storage is unavailable.
   }
   return next
 }

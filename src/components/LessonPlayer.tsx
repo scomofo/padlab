@@ -175,6 +175,7 @@ export function LessonPlayer({
             saveLessonResult(lesson.id, summary.accuracy, summary.stars, tempoPct)
             onProgressChange()
             const run: PerformanceRun = {
+              id: globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}`,
               lessonId: lesson.id, completedAt: new Date().toISOString(), tempoPct,
               variant: modifier?.id ?? 'standard', accuracy: summary.accuracy,
               maxCombo: summary.maxCombo, misses: summary.miss, total: summary.total,

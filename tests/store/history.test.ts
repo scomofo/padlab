@@ -36,6 +36,16 @@ describe('performance history', () => {
     expect(loadHistory()).toEqual(next)
   })
 
+  it('preserves both tabs and writes a retried run only once', () => {
+    const first = run({ id: 'a' })
+    const second = run({ id: 'b' })
+    const tabA = loadHistory(), tabB = loadHistory()
+    savePerformance(first, tabA)
+    savePerformance(second, tabB)
+    savePerformance(first, tabA)
+    expect(loadHistory().map(entry => entry.id).sort()).toEqual(['a', 'b'])
+  })
+
   it('separates other lessons, tempos, twist rules and changed note counts', () => {
     const reference = run()
     const previous = run({ accuracy: 60 })
