@@ -7,8 +7,8 @@ import { DAILY_XP_GOAL, displayStreak, streakStatus } from '../store/profile'
 import { COURSES, courseTitle } from '../lessons/courses'
 import { courseProgress, totalStars } from '../lessons/courseProgress'
 import { midi } from '../midi/midiManager'
-import { dailyLesson, recommendLesson, resumeStep, stepDone, stepsDoneCount, weekDots } from '../lib/curriculum'
-import { dailyBlurb, dailyModifier } from '../lib/daily'
+import { dailyLesson, dailyPadLimit, recommendLesson, resumeStep, stepDone, stepsDoneCount, weekDots } from '../lib/curriculum'
+import { DAILY_MODIFIERS, dailyBlurb, dailyModifier, type DailyAssignment } from '../lib/daily'
 import { ladderLabel } from '../lib/ladder'
 import { rankForXp } from '../lib/ranks'
 import { PadGrid } from './PadGrid'
@@ -40,7 +40,7 @@ interface LessonBrowserProps {
   onFiltersChange: (filters: LibraryFilters) => void
   scrollPositionRef: RefObject<number>
   onStartSession: () => void
-  onOpen: (lesson: Lesson, opts?: { daily?: boolean; autoStart?: boolean; perform?: boolean; tempoPct?: number }) => void
+  onOpen: (lesson: Lesson, opts?: { daily?: DailyAssignment; autoStart?: boolean; perform?: boolean; tempoPct?: number }) => void
   onOpenGuide: (guide: Guide) => void
   onOpenSetup: () => void
   onOpenJam: () => void
@@ -128,8 +128,6 @@ export function LessonBrowser({
   }, [filteredGuides])
 
   const next = recommendLesson(lessons, progress, profile.lastLessonId)
-  const daily = dailyLesson(lessons, progress)
-  const twist = dailyModifier(progress)
   const fresh = profile.xp === 0 && Object.keys(progress).length === 0
   const startLesson = fresh ? lessons.find((l) => l.id === 'first-taps') ?? next : next
   const rank = rankForXp(profile.xp)
@@ -144,6 +142,14 @@ export function LessonBrowser({
 
   const primary = midi.primaryDevice()
   const device = primary.input
+  const maxPads = dailyPadLimit(filters.padCount, device?.profile.padCount, midi.customMap)
+  // A first clear can change both the eligible charts and the modifier.
+  // Keep the earned card intact even if the player switches controllers.
+  const cleared = dailyDone && profile.dailyAssignment?.date === today ? profile.dailyAssignment : undefined
+  const daily = cleared
+    ? lessons.find((lesson) => lesson.id === cleared.lessonId)
+    : dailyLesson(lessons, progress, maxPads, today)
+  const twist = cleared ? DAILY_MODIFIERS[cleared.modifierId] : dailyModifier(progress, today)
   const extraInputs = midi.inputs.length - (device ? 1 : 0)
   // The browser's device ids can change under us (OS MIDI backend restarts);
   // the manager re-links the remembered controller by name+manufacturer and
@@ -199,15 +205,20 @@ export function LessonBrowser({
         </button>
         <button
           className="daily-card"
+          disabled={!daily}
           onClick={() => {
+            if (!daily) return
             void unlockAudio()
-            onOpen(daily, { daily: true, autoStart: true })
+            onOpen(daily, {
+              daily: { date: today, lessonId: daily.id, modifierId: twist.id },
+              autoStart: true,
+            })
           }}
         >
           <span className="muted kicker">Daily groove{twist.id !== 'standard' ? ` · ${twist.name}` : ''}</span>
-          <h2>{daily.title}</h2>
-          <p className="muted">{dailyBlurb(daily, twist)}</p>
-          {twist.id !== 'standard' && <p className="muted daily-rule">{twist.rule}</p>}
+          <h2>{daily?.title ?? 'Lesson unavailable'}</h2>
+          <p className="muted">{daily ? dailyBlurb(daily, twist) : 'This lesson is no longer in the library.'}</p>
+          {daily && twist.id !== 'standard' && <p className="muted daily-rule">{twist.rule}</p>}
           <span className={dailyDone ? 'daily-status done' : 'daily-status'}>
             {dailyDone ? 'Cleared today' : 'Take it on ›'}
           </span>

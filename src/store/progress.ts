@@ -1,6 +1,6 @@
 import type { LessonProgress } from '../engine/types'
 
-const PROGRESS_KEY = 'padlab-progress-v1'
+export const PROGRESS_KEY = 'padlab-progress-v1'
 const GUIDES_KEY = 'padlab-guides-v1'
 const SETTINGS_KEY = 'padlab-settings-v1'
 const MIDIMAP_KEY = 'padlab-midimap-v1'
@@ -55,7 +55,11 @@ function sanitizeRecord<T>(stored: unknown, entry: (v: unknown) => T | null): Re
 }
 
 export function loadProgress(): Record<string, LessonProgress> {
-  return sanitizeRecord<LessonProgress>(read<unknown>(PROGRESS_KEY), (v) => {
+  return parseProgress(read<unknown>(PROGRESS_KEY))
+}
+
+export function parseProgress(stored: unknown): Record<string, LessonProgress> {
+  return sanitizeRecord<LessonProgress>(stored, (v) => {
     if (typeof v !== 'object' || v === null) return null
     const p = v as Record<string, unknown>
     // A corrupt field would flow through Math.max on the next save and the
@@ -83,8 +87,7 @@ function sanitizeSteps(v: unknown): number[] {
 }
 
 /** Record a completed practice step. Idempotent; the Perform step is saved via saveLessonResult. */
-export function saveStepDone(lessonId: string, stepIndex: number): Record<string, LessonProgress> {
-  const all = loadProgress()
+export function saveStepDone(lessonId: string, stepIndex: number, all = loadProgress()): Record<string, LessonProgress> {
   const prev = all[lessonId]
   const steps = sanitizeSteps([...(prev?.stepsDone ?? []), stepIndex])
   all[lessonId] = {
@@ -106,8 +109,8 @@ export function saveLessonResult(
   accuracy: number,
   stars: number,
   tempoPct = 100,
+  all = loadProgress(),
 ): Record<string, LessonProgress> {
-  const all = loadProgress()
   const prev = all[lessonId]
   const ladder = stars >= 3 && tempoPct > 100
     ? Math.max(prev?.bestTempoPct ?? 100, Math.min(120, Math.round(tempoPct)))

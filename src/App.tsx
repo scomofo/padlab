@@ -14,17 +14,19 @@ import { playSound } from './audio/drumSynth'
 import { padSoundFor } from './engine/kits'
 import { setMasterVolume, unlockAudio } from './audio/audio'
 import {
-  loadGuideProgress, loadProgress, loadSettings, saveSettings, type Settings,
+  loadGuideProgress, loadProgress, loadSettings, PROGRESS_KEY, saveSettings, type Settings,
 } from './store/progress'
-import { loadProfile, type Profile } from './store/profile'
+import { loadProfile, PROFILE_KEY, type Profile } from './store/profile'
 import { loadHistory, type PerformanceRun } from './store/history'
 import { buildSession, completeSessionRound, type PracticeSession, type SessionResult } from './lib/session'
 import { loadSession, saveSession } from './store/session'
 import { loadJam } from './store/jam'
+import type { DailyAssignment } from './lib/daily'
+import { restoreLessonSnapshot } from './store/lessonCompletion'
 
 export default function App() {
   const [lesson, setLesson] = useState<Lesson | null>(null)
-  const [launch, setLaunch] = useState<{ daily?: boolean; autoStart?: boolean; perform?: boolean; tempoPct?: number; stepIndex?: number }>({})
+  const [launch, setLaunch] = useState<{ daily?: DailyAssignment; autoStart?: boolean; perform?: boolean; tempoPct?: number; stepIndex?: number }>({})
   const [guide, setGuide] = useState<Guide | null>(null)
   const [jamming, setJamming] = useState(false)
   const [jamSketch, setJamSketch] = useState(loadJam)
@@ -40,6 +42,26 @@ export default function App() {
   const libraryScroll = useRef(0)
 
   useEffect(() => { if (session) saveSession(session) }, [session])
+
+  useEffect(() => {
+    let active = true
+    void restoreLessonSnapshot().then(saved => {
+      if (!active || !saved) return
+      setProfile(saved.profile)
+      setProgress(saved.progress)
+    })
+    const refresh = ({ key }: StorageEvent) => {
+      if (key === null || key === PROFILE_KEY || key === PROGRESS_KEY) active = false
+      if (key === null || key === PROFILE_KEY) setProfile(loadProfile())
+      if (key === null || key === PROGRESS_KEY) setProgress(loadProgress())
+      if (key === null || key.startsWith('padlab-history-')) setHistory(loadHistory())
+    }
+    window.addEventListener('storage', refresh)
+    return () => {
+      active = false
+      window.removeEventListener('storage', refresh)
+    }
+  }, [])
 
   useEffect(() => {
     void midi.init()
@@ -127,7 +149,7 @@ export default function App() {
           lesson={lesson}
           settings={settings}
           profile={profile}
-          isDaily={launch.daily}
+          daily={launch.daily}
           autoStart={launch.autoStart}
           startAtPerform={launch.perform}
           initialTempoPct={launch.tempoPct}
@@ -143,7 +165,7 @@ export default function App() {
           history={history}
           onHistory={setHistory}
           onExit={exitLesson}
-          onProgressChange={() => setProgress(loadProgress())}
+          onProgressChange={setProgress}
           onProfile={setProfile}
           onOpenLesson={(l) => openLesson(l, { autoStart: true })}
         />

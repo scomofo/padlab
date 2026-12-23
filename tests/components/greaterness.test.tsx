@@ -7,17 +7,19 @@ import { act } from 'react'
 vi.mock('../../src/audio/audio', () => ({
   unlockAudio: vi.fn(),
   setMasterVolume: vi.fn(),
-  getAudioContext: vi.fn(),
+  getAudioContext: () => ({ currentTime: 10, state: 'running' }),
   getMaster: vi.fn(),
 }))
 
 vi.mock('../../src/audio/drumSynth', () => ({
   playSound: vi.fn(),
+  playClick: vi.fn(),
 }))
 
 import { LessonPlayer } from '../../src/components/LessonPlayer'
 import { GuideViewer } from '../../src/components/GuideViewer'
 import { PadGrid } from '../../src/components/PadGrid'
+import { PlayerRuntime } from '../../src/engine/player'
 import { LESSONS } from '../../src/lessons'
 import { GUIDES } from '../../src/guides'
 import type { Profile } from '../../src/store/profile'
@@ -84,12 +86,15 @@ describe('Greater-ness pass polish features', () => {
     localStorage.clear()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
-  it('cycles playback mode when M is pressed in LessonPlayer', async () => {
+  async function renderPlayer(padCount: 8 | 16, autoStart = false) {
+    vi.useFakeTimers()
     await act(async () => {
       root.render(createElement(LessonPlayer, {
-        lesson: LESSONS[0],
+        lesson: LESSONS.find((lesson) => lesson.padCount === padCount)!,
+        autoStart, startAtPerform: true,
         settings: { latencyMs: 20, volume: 0.9, metronome: true },
         profile: mockProfile,
         history: [],
@@ -100,47 +105,74 @@ describe('Greater-ness pass polish features', () => {
         onOpenLesson: vi.fn(),
       }))
     })
+  }
 
+  function press(key: string, init: KeyboardEventInit = {}, consumed = false) {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    if (consumed) event.preventDefault()
+    act(() => { document.body.dispatchEvent(event) })
+    return event
+  }
+
+  it('cycles playback mode when M is pressed in LessonPlayer', async () => {
+    await renderPlayer(8)
     const segmented = host.querySelector('.segmented')!
     expect(segmented.querySelector('[aria-pressed="true"]')?.textContent).toBe('Listen')
 
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))
-    })
-
+    press('m')
     expect(segmented.querySelector('[aria-pressed="true"]')?.textContent).toBe('Practice')
 
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))
-    })
-
+    press('m')
     expect(segmented.querySelector('[aria-pressed="true"]')?.textContent).toBe('Play')
   })
 
-  it('toggles focus view when F is pressed in LessonPlayer', async () => {
-    await act(async () => {
-      root.render(createElement(LessonPlayer, {
-        lesson: LESSONS[0],
-        settings: { latencyMs: 20, volume: 0.9, metronome: true },
-        profile: mockProfile,
-        history: [],
-        onHistory: vi.fn(),
-        onExit: vi.fn(),
-        onProgressChange: vi.fn(),
-        onProfile: vi.fn(),
-        onOpenLesson: vi.fn(),
-      }))
-    })
+  it.each([8, 16] as const)('routes all %i pads without triggering player commands', async (padCount) => {
+    const hits = vi.spyOn(PlayerRuntime.prototype, 'handlePad')
+    const toggle = vi.spyOn(PlayerRuntime.prototype, 'setMetronome')
+    await renderPlayer(padCount, true)
+    for (const key of 'zxcvasdfqwer1234'.slice(0, padCount)) {
+      expect(press(key).defaultPrevented).toBe(true)
+      expect(host.querySelector('.focus-toggle')!.getAttribute('aria-pressed')).toBe('false')
+    }
+    expect(hits.mock.calls.map(([pad]) => pad)).toEqual(Array.from({ length: padCount }, (_, i) => i + 1))
+    expect(toggle).not.toHaveBeenCalled()
+  })
 
-    const player = host.querySelector('.player')!
-    const focusButton = host.querySelector<HTMLButtonElement>('.focus-toggle')!
-    expect(player.classList.contains('is-focused')).toBe(false)
+  it('toggles Click with K and Focus view with H without submitting hits', async () => {
+    const hits = vi.spyOn(PlayerRuntime.prototype, 'handlePad')
+    const toggle = vi.spyOn(PlayerRuntime.prototype, 'setMetronome')
+    await renderPlayer(16, true)
+    const click = host.querySelector('[aria-keyshortcuts="K"]')!
+    const focus = host.querySelector('[aria-keyshortcuts="H"]')!
+    press('k')
+    expect(toggle).toHaveBeenCalledWith(false)
+    expect(click.getAttribute('aria-pressed')).toBe('false')
+    expect(focus.getAttribute('aria-pressed')).toBe('false')
+    press('h')
+    expect(focus.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('.player')!.classList.contains('is-focused')).toBe(true)
+    press('k')
+    press('h')
+    expect(toggle).toHaveBeenLastCalledWith(true)
+    expect(click.getAttribute('aria-pressed')).toBe('true')
+    expect(focus.getAttribute('aria-pressed')).toBe('false')
+    expect(hits).not.toHaveBeenCalled()
+  })
 
-    await act(async () => {
-      focusButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }))
-    })
-
-    expect(player.classList.contains('is-focused')).toBe(true)
+  it('leaves modified, repeated, composing and previously handled keys alone', async () => {
+    const hits = vi.spyOn(PlayerRuntime.prototype, 'handlePad')
+    const toggle = vi.spyOn(PlayerRuntime.prototype, 'setMetronome')
+    await renderPlayer(16, true)
+    for (const key of ['c', 'f', 'k', 'h', 'm', '[', ' ']) {
+      for (const flag of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey', 'repeat', 'isComposing']) {
+        expect(press(key, { [flag]: true }).defaultPrevented).toBe(false)
+      }
+      press(key, {}, true)
+    }
+    expect(hits).not.toHaveBeenCalled()
+    expect(toggle).not.toHaveBeenCalled()
+    expect(host.querySelector('.focus-toggle')!.getAttribute('aria-pressed')).toBe('false')
+    expect(host.querySelector('.player-controls .stop')).toBeTruthy()
   })
 
   it('renders progressbar accessibility attributes in GuideViewer', async () => {

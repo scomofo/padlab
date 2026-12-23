@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dailyLesson, nextInCourse, performScored, recommendLesson, resumeStep, stepDone, stepsDoneCount, weekDots } from '../../src/lib/curriculum'
+import { dailyLesson, dailyPadLimit, nextInCourse, performScored, recommendLesson, resumeStep, stepDone, stepsDoneCount, weekDots } from '../../src/lib/curriculum'
 import { todayKey } from '../../src/lib/dates'
 import type { Lesson, LessonProgress } from '../../src/engine/types'
 import { makeLesson } from '../helpers/chart'
@@ -56,6 +56,24 @@ describe('nextInCourse', () => {
   })
 })
 
+describe('dailyPadLimit', () => {
+  it('allows the full keyboard layout and honours a live factory controller', () => {
+    expect(dailyPadLimit('all', undefined, null)).toBe(16)
+    expect(dailyPadLimit('all', 16, null)).toBe(16)
+    expect(dailyPadLimit('all', 8, null)).toBe(8)
+    expect(dailyPadLimit(16, 8, null)).toBe(8)
+  })
+
+  it('uses learned pad numbers in place of the factory layout, subject to the 8-pad filter', () => {
+    const lower = { '9:44': 1, '9:51': 8 }
+    const both = { ...lower, '9:52': 9, '9:59': 16 }
+    expect(dailyPadLimit('all', 16, lower)).toBe(8)
+    expect(dailyPadLimit('all', 8, both)).toBe(16)
+    expect(dailyPadLimit(8, 16, both)).toBe(8)
+    expect(dailyPadLimit(8, undefined, null)).toBe(8)
+  })
+})
+
 describe('dailyLesson', () => {
   const lessons = [
     L({ id: 'l1', level: 1 }),
@@ -78,6 +96,16 @@ describe('dailyLesson', () => {
 
   it('is stable for a given local day', () => {
     expect(dailyLesson(lessons, {}).id).toBe(dailyLesson(lessons, {}).id)
+  })
+
+  it('keeps an 8-pad daily within the level cap on a day that normally picks 16 pads', () => {
+    const mixed = [
+      L({ id: 'advanced', padCount: 8, level: 6 }),
+      L({ id: 'sixteen', padCount: 16, level: 2 }),
+      L({ id: 'eight', padCount: 8, level: 1 }),
+    ]
+    expect(dailyLesson(mixed, {}, 16, '2026-09-02').padCount).toBe(16)
+    expect(dailyLesson(mixed, {}, 8, '2026-09-02').id).toBe('eight')
   })
 })
 

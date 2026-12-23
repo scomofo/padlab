@@ -23,19 +23,18 @@
         { "pad": 4, "label": "Then this" }
       ],
       "checkpoint": "All eight pads light the right on-screen pad, and nothing else on the controller makes a sound.",
-      "tip": "A learned mapping is authoritative: once you have taught PadLab your pads, the keybed, knobs, and transport buttons are ignored, so a stray knob twist can never trigger a hit mid-lesson."
+      "tip": "MIDI Learn replaces the factory mapping. PadLab listens only for the note and channel pairs you taught it. Choose Clear custom mapping in Device & settings to restore the factory layout."
     },
     {
       "title": "The two banks",
       "body": [
-        "The MPK has eight physical pads but two banks of assignments, A and B, giving sixteen sounds in total.",
-        "Press PAD BANK to switch. The display shows which bank you are on.",
-        "PadLab's 8-pad lessons all live on one bank — the factory Bank A notes. Leave the controller on Bank A while you practise and you never have to think about it again.",
-        "Bank B is worth knowing for the 16-pad charts: they are written for a 4x4 grid, so on an 8-pad controller you would have to bank-switch mid-bar. Use the 8-pad filter in the lesson list instead."
+        "Press PAD BANK to switch between A and B. Watch the bank indicator on the MPK display.",
+        "PadLab's factory MPK mapping sends both Bank A (notes 36–43) and Bank B (notes 44–51) to pads 1–8. In Device & settings, tap the bottom-left pad in each bank and watch pad 1 light up.",
+        "If you used Learn 8 pads on one bank, play on that bank. The other bank's notes will be ignored unless you taught them too."
       ],
       "keys": [["PAD BANK"]],
-      "checkpoint": "You can switch to Bank B and back, and you know which bank your lessons expect.",
-      "tip": "If you bank-switch by accident during a lesson your hits will stop registering. That is the usual cause of a run where nothing scores."
+      "checkpoint": "With the factory mapping, the same physical pad lights the same on-screen pad in both banks. With MIDI Learn, the pads you taught respond as assigned.",
+      "tip": "Choose the 8 pads · MPK Mini filter to play with the MPK alone. For a 16-pad lesson, tap the higher pads on screen or use Q W E R for pads 9–12 and 1 2 3 4 for pads 13–16."
     },
     {
       "title": "Turn Full Level off for practice",

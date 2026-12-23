@@ -4,6 +4,12 @@ import { todayKey } from './dates'
 
 export type DailyModifierId = 'standard' | 'tempo-up' | 'clean' | 'fade' | 'tight'
 
+export interface DailyAssignment {
+  date: string
+  lessonId: string
+  modifierId: DailyModifierId
+}
+
 export interface DailyModifier {
   id: DailyModifierId
   /** Short name for the home card and player header. */

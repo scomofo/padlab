@@ -51,9 +51,12 @@ import { loadProfile, saveProfile } from '../src/store/profile'
 import { loadSession, saveSession } from '../src/store/session'
 import { buildSession } from '../src/lib/session'
 import { todayKey } from '../src/lib/dates'
+import { xpForRun } from '../src/lib/ranks'
 import * as daily from '../src/lib/daily'
 import * as curriculum from '../src/lib/curriculum'
 import { LESSONS } from '../src/lessons'
+import { midi } from '../src/midi/midiManager'
+import { AKAI_MPK_MINI_MK4 } from '../src/midi/deviceProfiles'
 
 describe('personal practice loop integration', () => {
   let host: HTMLDivElement
@@ -91,8 +94,7 @@ describe('personal practice loop integration', () => {
       select.dispatchEvent(new Event('change', { bubbles: true }))
     })
   }
-  async function finish(misses = 0) {
-    const rt = runs.at(-1)!
+  async function finish(misses = 0, rt = runs.at(-1)!) {
     expect(rt.start).toHaveBeenCalledOnce()
     if (rt.score) {
       rt.score.events.forEach((e, i) => {
@@ -103,12 +105,78 @@ describe('personal practice loop integration', () => {
     }
     await act(async () => rt.opts.onFinish(rt.score?.summary() ?? null))
   }
-  async function openPerform() {
-    await click('First Taps', host.querySelector('.lesson-grid')!)
-    await click('Perform', host.querySelector('.step-strip')!)
-    await click('Play', host.querySelector('.segmented')!)
-    await click('Start', host.querySelector('.player-controls')!)
+  async function openPerform(tab = host) {
+    await click('First Taps', tab.querySelector('.lesson-grid')!)
+    await click('Perform', tab.querySelector('.step-strip')!)
+    await click('Play', tab.querySelector('.segmented')!)
+    await click('Start', tab.querySelector('.player-controls')!)
   }
+
+  describe('overlapping runs in two tabs', () => {
+    let other: HTMLDivElement
+    let otherRoot: Root
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(2026, 11, 22, 12))
+      other = document.body.appendChild(document.createElement('div'))
+      otherRoot = createRoot(other)
+      await act(async () => {
+        root.render(createElement(App))
+        otherRoot.render(createElement(App))
+      })
+    })
+    afterEach(() => {
+      act(() => otherRoot.unmount())
+      other.remove()
+    })
+
+    it('keeps the winning profile when an idle Perform finishes later', async () => {
+      await openPerform(other)
+      const idle = runs.at(-1)!
+      await openPerform()
+      await finish()
+      const winner = loadProfile()
+      expect(winner.xp).toBeGreaterThan(0)
+      await finish(idle.playerEvents.length, idle)
+      expect(loadProfile()).toEqual(winner)
+    })
+
+    it('remembers the last Practice lesson without overwriting the other tab’s rewards', async () => {
+      await click('First Beats', other.querySelector('.lesson-grid')!)
+      await click('Practice', other.querySelector('.segmented')!)
+      await click('Start', other.querySelector('.player-controls')!)
+      const practice = runs.at(-1)!
+      await openPerform()
+      await finish()
+      const winner = loadProfile()
+      await finish(0, practice)
+      expect(loadProfile()).toEqual({ ...winner, lastLessonId: 'first-beats', lessonRevision: 2 })
+      expect(loadProgress()['first-beats'].stepsDone).toContain(0)
+    })
+
+    it('counts both Perform runs and pays the first-clear and daily bonuses once', async () => {
+      async function startDaily(tab: HTMLDivElement) {
+        await click('Daily groove', tab)
+        await click('Perform', tab.querySelector('.step-strip')!)
+        await click('Start', tab.querySelector('.player-controls')!)
+        return runs.at(-1)!
+      }
+      const first = await startDaily(host)
+      const second = await startDaily(other)
+      const notes = first.playerEvents.length
+      const perfect = { accuracy: 100, stars: 3, maxCombo: notes, scored: true }
+      await finish(0, first)
+      const firstXp = xpForRun({ ...perfect, firstClear: true, dailyBonus: daily.STANDARD_BONUS_XP })
+      expect(loadProfile()).toMatchObject({ xp: firstXp, dailyChallengeDone: true })
+      await finish(0, second)
+      const totalXp = firstXp + xpForRun({ ...perfect, firstClear: false, dailyBonus: 0 })
+      expect(loadProfile()).toMatchObject({
+        xp: totalXp, dailyXp: totalXp, sessions: 2, notesHit: 2 * notes, streak: 1, dailyChallengeDone: true,
+      })
+      expect(loadHistory()).toHaveLength(2)
+    })
+  })
 
   it('changes focus view during a run without restarting playback or losing keyboard input', async () => {
     await mount()
@@ -333,6 +401,76 @@ describe('personal practice loop integration', () => {
     await click('Next round')
     expect(runs.at(-1)!.opts.tempoPct).toBe(105)
     expect(host.querySelector<HTMLSelectElement>('.tempo-select')!.value).toBe('105')
+  })
+
+  it('offers a playable daily for the factory MPK on a day that normally needs 16 pads', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 30, 12))
+    saveLessonResult('first-taps', 65, 1)
+    expect(curriculum.dailyLesson(LESSONS, loadProgress()).id).toBe('afrobeat-layers')
+    vi.spyOn(midi, 'primaryDevice').mockReturnValue({
+      status: 'unremembered', remembered: null,
+      input: { id: 'mpk', name: 'MPK Mini MK4', manufacturer: 'Akai', profile: AKAI_MPK_MINI_MK4 },
+    })
+    await mount()
+    expect(host.querySelector('.daily-card')!.textContent).toContain('Tight')
+    await click('Daily groove')
+    await click('Perform', host.querySelector('.step-strip')!)
+    await click('Start', host.querySelector('.player-controls')!)
+    const reachable = new Set(Array.from({ length: 16 }, (_, i) => AKAI_MPK_MINI_MK4.noteToPad(36 + i, 9)))
+    expect(runs.at(-1)!.playerEvents.every(note => reachable.has(note.pad))).toBe(true)
+    await finish()
+    expect(loadProfile().dailyChallengeDone).toBe(true)
+  })
+
+  it('keeps the same daily chart and rules after a first clear and a reload', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 1, 12))
+    await mount()
+    // This first star expands the eligible lesson pool and unlocks daily twists.
+    function expectOriginalDaily() {
+      expect(host.querySelector('.daily-card h2')!.textContent).toBe('Lo-Fi Head Nod')
+      expect(host.querySelector('.daily-card')!.textContent).toContain(`+${daily.STANDARD_BONUS_XP} XP`)
+    }
+    expectOriginalDaily()
+    await click('Daily groove')
+    await click('Perform', host.querySelector('.step-strip')!)
+    await click('Start', host.querySelector('.player-controls')!)
+    await finish()
+    expect(host.querySelector('.daily-result')!.textContent).toContain('Daily groove cleared')
+    await click('Back to studio')
+    expectOriginalDaily()
+    expect(host.querySelector('.daily-status')!.textContent).toBe('Cleared today')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mount()
+    expectOriginalDaily()
+    expect(host.querySelector('.daily-status')!.textContent).toBe('Cleared today')
+  })
+
+  it('saves an old daily played after midnight as a performance without clearing the new daily', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 23, 59))
+    saveLessonResult('first-taps', 100, 3)
+    await mount()
+    expect(host.querySelector('.daily-card h2')!.textContent).toBe('Dembow Basics')
+    await click('Daily groove')
+    await click('Perform', host.querySelector('.step-strip')!)
+    vi.setSystemTime(new Date(2026, 11, 13, 0, 1))
+    await click('Start', host.querySelector('.player-controls')!)
+    const run = runs.at(-1)!
+    await finish(run.playerEvents.length - 1)
+    const { accuracy } = run.score!.summary()
+    const xp = xpForRun({ accuracy, maxCombo: 1, stars: 0, scored: true, firstClear: false, dailyBonus: 0 })
+    expect(loadHistory()).toMatchObject([{ lessonId: 'dembow-basics', variant: 'standard', accuracy }])
+    expect(host.querySelector('.daily-result')!.textContent).toContain('This daily has ended')
+    expect(host.querySelector('[role="dialog"]')!.textContent).not.toContain('Daily groove cleared')
+    expect(host.querySelector('.results-xp')!.textContent).toContain(`+${xp} XP`)
+    expect(loadProfile()).toMatchObject({ xp, notesHit: 1, sessions: 1, dailyChallengeDone: false })
+    await click('Back to studio')
+    expect(host.querySelector('.daily-card h2')!.textContent).toBe('Pad Independence')
+    expect(host.querySelector('.daily-card')!.textContent).toContain('Tight')
+    expect(host.querySelector('.daily-status')!.textContent).toBe('Take it on ›')
   })
 
   it('refreshes yesterday’s goal and daily challenge when the studio regains focus after midnight', async () => {

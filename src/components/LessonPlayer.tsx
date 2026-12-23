@@ -6,18 +6,19 @@ import { playSound } from '../audio/drumSynth'
 import { unlockAudio } from '../audio/audio'
 import { padSoundFor } from '../engine/kits'
 import { padBus } from '../input/inputBus'
-import { usePadKeyboard } from '../input/usePadKeyboard'
+import { isPlayerKey, usePadKeyboard } from '../input/usePadKeyboard'
 import { autoFlashBus } from '../input/flashBus'
 import { RunStatus } from './RunStatus'
 import { Highway } from './Highway'
 import { PadGrid } from './PadGrid'
 import { Results } from './Results'
 import type { Settings } from '../store/progress'
-import { loadProgress, saveLessonResult, saveStepDone } from '../store/progress'
-import { applyRun, saveProfile, type Profile, type RunAward } from '../store/profile'
+import { loadProgress } from '../store/progress'
+import type { Profile, RunAward } from '../store/profile'
+import { saveLessonCompletion } from '../store/lessonCompletion'
 import { nextInCourse, performScored, resumeStep, stepDone } from '../lib/curriculum'
-import { dailyCleared, dailyModifier, type DailyModifier } from '../lib/daily'
-import { LADDER_RUNGS, bestRung, ladderUnlocked, nextRung, rungCleared, tempoChoices } from '../lib/ladder'
+import { dailyCleared, DAILY_MODIFIERS, type DailyAssignment } from '../lib/daily'
+import { LADDER_RUNGS, bestRung, ladderUnlocked, nextRung, tempoChoices } from '../lib/ladder'
 import { LESSONS } from '../lessons'
 import { createFocusLesson, findFocusPhrase, focusTempo, FOCUS_REPEATS, phraseLabel, type FocusPhrase } from '../lib/focus'
 import { comparableRuns, savePerformance, type PerformanceRun } from '../store/history'
@@ -29,7 +30,7 @@ interface LessonPlayerProps {
   lesson: Lesson
   settings: Settings
   profile: Profile
-  isDaily?: boolean
+  daily?: DailyAssignment
   autoStart?: boolean
   startAtPerform?: boolean
   initialTempoPct?: number
@@ -42,7 +43,7 @@ interface LessonPlayerProps {
   history: PerformanceRun[]
   onHistory: (history: PerformanceRun[]) => void
   onExit: () => void
-  onProgressChange: () => void
+  onProgressChange: (progress: ReturnType<typeof loadProgress>) => void
   onProfile: (p: Profile) => void
   onOpenLesson: (lesson: Lesson) => void
 }
@@ -57,7 +58,7 @@ export function LessonPlayer({
   lesson,
   settings,
   profile,
-  isDaily,
+  daily,
   autoStart = false,
   startAtPerform = false,
   initialTempoPct = 100,
@@ -74,9 +75,7 @@ export function LessonPlayer({
   onOpenLesson,
 }: LessonPlayerProps) {
   // Fixed for the visit: progress changes mid-session must not swap the twist.
-  const [modifier] = useState<DailyModifier | null>(
-    () => (isDaily ? dailyModifier(progress ?? loadProgress()) : null),
-  )
+  const modifier = daily ? DAILY_MODIFIERS[daily.modifierId] : null
   // Open on the first step not yet done, so a card's checkmarks pick up where they left off.
   const [stepIndex, setStepIndex] = useState(() => initialStepIndex ?? (startAtPerform ? lesson.steps.length - 1 : resumeStep(lesson, (progress ?? loadProgress())[lesson.id])))
   const [mode, setMode] = useState<PlayMode>(autoStart ? 'play' : 'listen')
@@ -141,72 +140,47 @@ export function LessonPlayer({
       metronome,
       latencyMs: settings.latencyMs,
       onAutoPlay: (pad) => autoFlashBus.emit(pad),
-      onFinish: (summary) => {
+      onFinish: async (summary) => {
+        const notesHit = summary ? summary.perfect + summary.great + summary.good : rt.playerEvents.length
+        if (!summary && (mode !== 'practice' || !notesHit)) {
+          runtimeRef.current = null
+          setPlaying(false)
+          return
+        }
+        // Wait mode finishes only when every note has been answered.
+        const stepCleared = !focus && !isLastStep && (!summary || summary.stars >= 1)
+        const dailyMet = Boolean(summary && modifier && dailyCleared(modifier, summary, { isLastStep: scored, tempoPct }))
+        const durationSec = (performance.now() - startedAt.current) / 1000
+        let performances: PerformanceRun[] = []
+        if (scored && summary) {
+          const run: PerformanceRun = {
+            id: globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            lessonId: lesson.id, completedAt: new Date().toISOString(), tempoPct,
+            variant: modifier?.id ?? 'standard', accuracy: summary.accuracy,
+            maxCombo: summary.maxCombo, misses: summary.miss, total: summary.total,
+          }
+          const nextHistory = savePerformance(run, history)
+          performances = comparableRuns(nextHistory, run)
+          onHistory(nextHistory)
+        }
+        if (!focus && notesHit > 0) {
+          onSessionResult?.({ accuracy: summary?.accuracy ?? null, notesHit, mode: summary ? 'play' : 'practice' })
+        }
+        const saved = await saveLessonCompletion({
+          lessonId: lesson.id, stepIndex, stepCleared, summary, scored, tempoPct, durationSec,
+          dailyBonusXp: dailyMet && modifier ? modifier.bonusXp : 0, dailyAssignment: daily,
+        }, profile)
+        onProgressChange(saved.progress)
+        onProfile(saved.profile)
+        // The player might have navigated away or restarted while another tab saved.
+        if (runtimeRef.current !== rt) return
         runtimeRef.current = null
         setPlaying(false)
-        if (!summary && mode === 'practice') {
-          const practiceNotes = rt.playerEvents.length
-          const stepCleared = !isLastStep && !focus && practiceNotes > 0
-          if (stepCleared) {
-            // Wait mode only finishes after every note has been answered.
-            saveStepDone(lesson.id, stepIndex)
-            onProgressChange()
-          }
-          if (practiceNotes > 0) {
-            // Remember the learning path even when timing was not scored.
-            const nextProfile = { ...profile, lastLessonId: lesson.id }
-            saveProfile(nextProfile)
-            onProfile(nextProfile)
-          }
-          if (!focus && practiceNotes > 0) onSessionResult?.({ accuracy: null, notesHit: practiceNotes, mode: 'practice' })
-          setResults({ summary: null, practiceNotes, newBest: false, award: null, dailyMet: false,
-            stepCleared, newRung: null, phrase: null, performances: [] })
-        }
-        if (summary) {
-          let newBest = false
-          const prev = (progress ?? loadProgress())[lesson.id]
-          const firstClear = scored && summary.stars >= 1 && (prev?.stars ?? 0) === 0
-          // A practice step is done at one star or better; Perform is tracked by stars.
-          const stepCleared = !focus && !isLastStep && summary.stars >= 1
-          const newRung = rungCleared(prev, { tempoPct, stars: summary.stars, isLastStep: scored })
-          let performances: PerformanceRun[] = []
-          if (scored) {
-            newBest = summary.accuracy > (prev?.bestAccuracy ?? 0)
-            saveLessonResult(lesson.id, summary.accuracy, summary.stars, tempoPct)
-            onProgressChange()
-            const run: PerformanceRun = {
-              id: globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-              lessonId: lesson.id, completedAt: new Date().toISOString(), tempoPct,
-              variant: modifier?.id ?? 'standard', accuracy: summary.accuracy,
-              maxCombo: summary.maxCombo, misses: summary.miss, total: summary.total,
-            }
-            const nextHistory = savePerformance(run, history)
-            performances = comparableRuns(nextHistory, run)
-            onHistory(nextHistory)
-          } else if (stepCleared) {
-            saveStepDone(lesson.id, stepIndex)
-            onProgressChange()
-          }
-          const dailyMet = modifier ? dailyCleared(modifier, summary, { isLastStep: scored, tempoPct }) : false
-          const award = applyRun({
-            profile,
-            lessonId: lesson.id,
-            summary,
-            scored,
-            firstClear,
-            dailyBonusXp: dailyMet && modifier ? modifier.bonusXp : 0,
-            tempoPct,
-            newRung,
-            durationSec: (performance.now() - startedAt.current) / 1000,
-            prevXp: profile.xp,
-          })
-          onProfile(award.profile)
-          const notesHit = summary.perfect + summary.great + summary.good
-          if (!focus && notesHit > 0) onSessionResult?.({ accuracy: summary.accuracy, notesHit, mode: 'play' })
-          const phrase = focus ? null : findFocusPhrase(lesson, rt.score?.events ?? [])
-          setResults({ summary, newBest, award, dailyMet, stepCleared, newRung, phrase, performances,
-            groove: readGroove(groovePlan, rt.score?.events ?? [], activeLesson.bars * 4), grooveTarget: target })
-        }
+        const { newBest, newRung, award } = saved
+        setResults({ summary, practiceNotes: summary ? undefined : notesHit, newBest, award, dailyMet: award?.dailyCleared ?? false,
+          stepCleared, newRung, performances, grooveTarget: target,
+          phrase: summary && !focus ? findFocusPhrase(lesson, rt.score?.events ?? []) : null,
+          groove: summary ? readGroove(groovePlan, rt.score?.events ?? [], activeLesson.bars * 4) : undefined })
         bump((n) => n + 1)
       },
     })
@@ -214,7 +188,7 @@ export function LessonPlayer({
     rt.start()
     setPlaying(true)
     bump((n) => n + 1)
-  }, [lesson, stepIndex, activeLesson, activeStepIndex, focus, mode, tempoPct, metronome, settings.latencyMs, isLastStep, onProgressChange, profile, modifier, onProfile, progress, scored, history, onHistory, onSessionResult, groovePlan, target])
+  }, [lesson, stepIndex, activeLesson, activeStepIndex, focus, mode, tempoPct, metronome, settings.latencyMs, isLastStep, onProgressChange, profile, daily, modifier, onProfile, scored, history, onHistory, onSessionResult, groovePlan, target])
 
   const startFocus = (phrase: FocusPhrase) => {
     stopRun()
@@ -261,7 +235,10 @@ export function LessonPlayer({
     startRun()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  useEffect(() => () => runtimeRef.current?.stop(), [])
+  useEffect(() => () => {
+    runtimeRef.current?.stop()
+    runtimeRef.current = null
+  }, [])
 
   // Pad input: always audible, and routed into the active run.
   useEffect(() => {
@@ -275,16 +252,21 @@ export function LessonPlayer({
 
   usePadKeyboard(lesson.padCount)
 
-  // Keyboard shortcuts in lesson player: Space (play/stop), M (cycle mode), C (click), F (focus view), [ / ] (prev/next step).
+  const toggleMetronome = useCallback(() => {
+    const next = !metronome
+    setMetronome(next)
+    runtimeRef.current?.setMetronome(next)
+  }, [metronome])
+
+  // Keep commands separate from all 16 pad keys, even in 8-pad lessons.
   useEffect(() => {
     if (results) return
     const down = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null
-      if (target && (['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable)) return
+      if (!isPlayerKey(ev)) return
       const k = ev.key.toLowerCase()
 
-      if (ev.key === ' ' && !ev.repeat) {
-        if (target?.tagName === 'BUTTON') return
+      if (ev.key === ' ') {
+        if (ev.target instanceof HTMLElement && ev.target.closest('button')) return
         ev.preventDefault()
         if (runtimeRef.current) stopRun()
         else startRun()
@@ -297,17 +279,13 @@ export function LessonPlayer({
         return
       }
 
-      if (k === 'c') {
+      if (k === 'k') {
         ev.preventDefault()
-        setMetronome((current) => {
-          const next = !current
-          runtimeRef.current?.setMetronome(next)
-          return next
-        })
+        toggleMetronome()
         return
       }
 
-      if (k === 'f') {
+      if (k === 'h') {
         ev.preventDefault()
         setFocusView((value) => !value)
         return
@@ -327,7 +305,7 @@ export function LessonPlayer({
     }
     window.addEventListener('keydown', down)
     return () => window.removeEventListener('keydown', down)
-  }, [startRun, stopRun, results, sessionRound, stepIndex, lesson.steps.length])
+  }, [startRun, stopRun, toggleMetronome, results, sessionRound, stepIndex, lesson.steps.length])
 
   return (
     <div className={`player${focusView ? ' is-focused' : ''}`}>
@@ -344,7 +322,7 @@ export function LessonPlayer({
           )}
         </div>
         <div className="player-controls">
-          <div className="segmented" role="group" aria-label="Playback mode">
+          <div className="segmented" role="group" aria-label="Playback mode" aria-keyshortcuts="M" title="Cycle playback mode (M)">
             {MODES.map((m) => (
               <button
                 key={m.id}
@@ -369,21 +347,19 @@ export function LessonPlayer({
           </select>
           <button
             className={metronome ? 'btn small on' : 'btn small'}
-            onClick={() => {
-              const next = !metronome
-              setMetronome(next)
-              runtimeRef.current?.setMetronome(next)
-            }}
-            title="Metronome" aria-pressed={metronome}
+            onClick={toggleMetronome}
+            title="Toggle metronome (K)" aria-keyshortcuts="K" aria-pressed={metronome}
           >
             Click
           </button>
           <button className={`btn small focus-toggle${focusView ? ' on' : ''}`}
             aria-pressed={focusView} onClick={() => setFocusView((value) => !value)}
-            title={focusView ? 'Show pads and groove goals' : 'Give the highway more room; keyboard and MIDI stay active'}>
+            aria-keyshortcuts="H"
+            title={focusView ? 'Show pads and groove goals (H)' : 'Expand the highway (H). Keyboard and MIDI stay active.'}>
             Focus view
           </button>
-          <button className={playing ? 'btn primary stop' : 'btn primary'} onClick={playing ? stopRun : startRun}>
+          <button className={playing ? 'btn primary stop' : 'btn primary'} onClick={playing ? stopRun : startRun}
+            aria-keyshortcuts="Space" title={playing ? 'Stop (Space)' : 'Start (Space)'}>
             {playing ? '■ Stop' : '▶ Start'}
           </button>
         </div>
@@ -492,7 +468,10 @@ export function LessonPlayer({
           newRung={results.newRung}
           nextRung={nextRung((progress ?? loadProgress())[lesson.id])}
           award={results.award}
-          daily={!focus && modifier ? { modifier, cleared: results.dailyMet } : null}
+          daily={!focus && modifier ? {
+            modifier, cleared: results.dailyMet,
+            expired: daily?.date !== results.award?.profile.dailyChallengeDate,
+          } : null}
           nextLesson={!focus && !sessionRound && isLastStep ? nextLesson : null}
           onRetry={() => { setResults(null); startRun() }}
           onNext={

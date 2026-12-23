@@ -1,10 +1,13 @@
 import { daysAgoKey, todayKey, yesterdayKey } from '../lib/dates'
 import { RANKS, xpForRun } from '../lib/ranks'
 import type { ScoreSummary } from '../engine/scoring'
+import { DAILY_MODIFIERS, type DailyAssignment } from '../lib/daily'
 
-const KEY = 'padlab-profile-v1'
+export const PROFILE_KEY = 'padlab-profile-v1'
 
 export interface Profile {
+  /** Includes Practice saves, which do not increment the session count. */
+  lessonRevision?: number
   xp: number
   streak: number
   longestStreak: number
@@ -18,6 +21,7 @@ export interface Profile {
   dailyXpDate: string | null
   dailyChallengeDone: boolean
   dailyChallengeDate: string | null
+  dailyAssignment?: DailyAssignment
   badges: string[]
   week: Record<string, number>
   /** Unused streak freezes. One is earned every FREEZE_EVERY_DAYS of streak. */
@@ -51,21 +55,24 @@ const EMPTY: Profile = {
   freezesEarned: 0,
 }
 
-function readRaw(): unknown {
+function readRaw(): string | null | undefined {
   try {
-    if (typeof localStorage === 'undefined') return null
-    const raw = localStorage.getItem(KEY)
-    return raw ? JSON.parse(raw) : null
+    return localStorage.getItem(PROFILE_KEY)
   } catch {
-    return null
+    return undefined
   }
 }
 
+// If quota is exhausted, the next run can still build on this visit's rewards.
+// Use an unsaved profile only while the persisted snapshot is unchanged.
+const unsaved = new WeakMap<Profile, string | null | undefined>()
+
 function write(p: Profile): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(p))
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(p))
+    unsaved.delete(p)
   } catch {
-    // storage unavailable — profile just won't persist
+    unsaved.set(p, readRaw())
   }
 }
 
@@ -74,15 +81,28 @@ function numberOr(v: unknown, fb: number, min = 0, max = 1e12): number {
   return Math.max(min, Math.min(max, v))
 }
 
-export function loadProfile(): Profile {
-  const stored = readRaw()
+export function loadProfile(visit?: Profile): Profile {
+  const raw = readRaw()
+  if (visit && (raw === undefined || unsaved.get(visit) === raw)) return visit
+  let stored: unknown
+  try { stored = raw ? JSON.parse(raw) : null } catch { stored = null }
+  return parseProfile(stored)
+}
+
+export function parseProfile(stored: unknown): Profile {
   if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
     return { ...EMPTY, week: {}, badges: [] }
   }
   const s = stored as Record<string, unknown>
+  const lessonRevision = Math.floor(numberOr(s.lessonRevision, 0))
   const today = todayKey()
   const dailyXpDate = typeof s.dailyXpDate === 'string' ? s.dailyXpDate : null
   const challengeDate = typeof s.dailyChallengeDate === 'string' ? s.dailyChallengeDate : null
+  const assignment = s.dailyAssignment as DailyAssignment | undefined
+  const completed = challengeDate === today && s.dailyChallengeDone === true
+  const validAssignment = completed && assignment?.date === today &&
+    typeof assignment.lessonId === 'string' && typeof assignment.modifierId === 'string' &&
+    Object.hasOwn(DAILY_MODIFIERS, assignment.modifierId)
   const week: Record<string, number> = {}
   if (s.week && typeof s.week === 'object' && !Array.isArray(s.week)) {
     // Prune entries older than 60 days so the map can't grow forever.
@@ -95,6 +115,7 @@ export function loadProfile(): Profile {
     }
   }
   return {
+    ...(lessonRevision ? { lessonRevision } : {}),
     xp: Math.round(numberOr(s.xp, 0)),
     streak: Math.round(numberOr(s.streak, 0, 0, 10_000)),
     longestStreak: Math.round(numberOr(s.longestStreak, 0, 0, 10_000)),
@@ -105,8 +126,9 @@ export function loadProfile(): Profile {
     secondsPracticed: Math.round(numberOr(s.secondsPracticed, 0)),
     dailyXp: dailyXpDate === today ? Math.round(numberOr(s.dailyXp, 0)) : 0,
     dailyXpDate: dailyXpDate === today ? dailyXpDate : today,
-    dailyChallengeDone: challengeDate === today && s.dailyChallengeDone === true,
+    dailyChallengeDone: completed,
     dailyChallengeDate: challengeDate === today ? challengeDate : today,
+    ...(validAssignment ? { dailyAssignment: assignment } : {}),
     badges: Array.isArray(s.badges) ? s.badges.filter((b): b is string => typeof b === 'string') : [],
     week,
     freezes: Math.round(numberOr(s.freezes, 0, 0, MAX_FREEZES)),
@@ -185,6 +207,7 @@ export function applyRun(opts: {
    * run). Paid once per day: a second clear the same day earns nothing extra.
    */
   dailyBonusXp: number
+  dailyAssignment?: DailyAssignment
   /** Tempo percent the run was played at (default 100). */
   tempoPct?: number
   /** Tempo-ladder rung newly cleared by this run, if any. */
@@ -206,18 +229,23 @@ export function applyRun(opts: {
   if (p.dailyChallengeDate !== today) {
     p.dailyChallengeDone = false
     p.dailyChallengeDate = today
+    delete p.dailyAssignment
   }
   const notesHit = opts.summary.perfect + opts.summary.great + opts.summary.good
   // Let an idle chart finish without treating it as a practice session or clear.
   if (opts.summary.total <= 0 || notesHit <= 0) {
-    write(p)
+    if (unsaved.has(opts.profile)) unsaved.set(p, unsaved.get(opts.profile))
     return {
       profile: p, xpGained: 0, streakGrew: false, newBadges: [], rankedUp: false,
       dailyGoalHit: false, freezeUsed: false, freezesEarned: 0, dailyCleared: false,
     }
   }
   const alreadyCleared = p.dailyChallengeDone && p.dailyChallengeDate === today
-  const dailyClear = opts.scored && opts.dailyBonusXp > 0
+  const assignment = opts.dailyAssignment
+  const dailyClear = opts.scored && opts.dailyBonusXp > 0 && (!assignment ||
+    (assignment.date === today && assignment.lessonId === opts.lessonId &&
+      (!p.dailyAssignment || (p.dailyAssignment.lessonId === assignment.lessonId &&
+        p.dailyAssignment.modifierId === assignment.modifierId))))
   const xpGained = xpForRun({
     accuracy: opts.summary.accuracy,
     stars: opts.summary.stars,
@@ -268,6 +296,7 @@ export function applyRun(opts: {
   if (dailyClear) {
     p.dailyChallengeDone = true
     p.dailyChallengeDate = today
+    if (assignment) p.dailyAssignment = assignment
   }
 
   const fresh: string[] = []

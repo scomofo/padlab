@@ -37,17 +37,32 @@ function hash(s: string): number {
   return h >>> 0
 }
 
+/** MIDI Learn replaces the factory layout. A library filter can further narrow it. */
+export function dailyPadLimit(
+  filter: 'all' | 8 | 16,
+  factoryPads: 8 | 16 | undefined,
+  learnedMap: Record<string, number> | null,
+): 8 | 16 {
+  if (filter === 8) return 8
+  if (learnedMap) return Object.values(learnedMap).some((pad) => pad > 8) ? 16 : 8
+  return factoryPads ?? 16
+}
+
 /**
  * One lesson a day, drawn from the player's current difficulty band so the
  * challenge is a stretch rather than a random level-6 chart on day one.
  */
-export function dailyLesson(lessons: Lesson[], progress: Record<string, LessonProgress>): Lesson {
+export function dailyLesson(
+  lessons: Lesson[],
+  progress: Record<string, LessonProgress>,
+  maxPads: 8 | 16 = 16,
+  today = todayKey(),
+): Lesson {
   const started = lessons.filter((l) => (progress[l.id]?.stars ?? 0) > 0)
   const cap = started.length ? Math.max(...started.map((l) => l.level)) + 1 : 2
-  const pool = lessons.filter((l) => l.level <= cap)
-  if (pool.length === 0) return lessons[0]
-  const i = hash(todayKey() + ':padlab') % pool.length
-  return pool[i] ?? lessons[0]
+  const pool = lessons.filter((l) => l.level <= cap && l.padCount <= maxPads)
+  if (pool.length === 0) return lessons.find((l) => l.padCount <= maxPads) ?? lessons[0]
+  return pool[hash(today + ':padlab') % pool.length]
 }
 
 /** Oldest → today: whether that local day had any saved session. */

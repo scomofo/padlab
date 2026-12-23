@@ -46,7 +46,7 @@ interface ResultsProps {
   nextRung?: number | null
   award: RunAward | null
   /** Set when this visit is the daily groove: which twist, and whether this run cleared it. */
-  daily?: { modifier: DailyModifier; cleared: boolean } | null
+  daily?: { modifier: DailyModifier; cleared: boolean; expired?: boolean } | null
   nextLesson: Lesson | null
   onRetry: () => void
   onNext?: () => void
@@ -175,9 +175,11 @@ export function Results({
           )}
           {daily && scored && (
             <div className={daily.cleared ? 'daily-result cleared' : 'daily-result'}>
-              {daily.cleared
-                ? `Daily groove cleared${daily.modifier.id === 'standard' ? '' : ` · ${daily.modifier.name}`}`
-                : `Daily not cleared — ${daily.modifier.rule}`}
+              {daily.expired
+                ? 'This daily has ended. Return to the studio for today’s groove.'
+                : daily.cleared
+                  ? `Daily groove cleared${daily.modifier.id === 'standard' ? '' : ` · ${daily.modifier.name}`}`
+                  : `Daily not cleared — ${daily.modifier.rule}`}
             </div>
           )}
           {hook && <div className="results-hook">{hook}</div>}

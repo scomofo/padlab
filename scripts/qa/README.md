@@ -32,3 +32,7 @@ With the optional `playwright` dependency installed, run `npx playwright install
 It checks layouts at 320, 390, 768 and 1366 pixels, completes a keyboard performance through the real scoring engine, toggles Focus view during playback, checks reduced-motion pad effects, and opens Jam from the deck. Screenshots cover the studio, count-in, single/dense lanes, mobile Focus view and results. Its browser profile is isolated, and its runtime instrumentation only runs against the development server.
 
 For lesson discovery and results, run `node scripts/qa/library-results.mjs` with the same setup and environment overrides. It writes to `docs/validation/library-results/` by default, checks combined search/filters and restored navigation context, completes scored and wait-mode keyboard runs, and checks the pinned results actions at narrow and landscape sizes. It also verifies reduced-motion stars and the keyboard focus trap, including the scrollable report.
+
+## Concurrent lesson saves
+
+Run `node scripts/qa/cross-tab.mjs` with the same Playwright setup and optional `PADLAB_CHROMIUM_PATH` or `PADLAB_BASE_URL`. Two isolated Chromium tabs share a legacy save and queue synthetic First Taps results together. The probe checks XP, bonuses, streak, progress, reload and replay, then prints its result without writing files.

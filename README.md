@@ -52,7 +52,9 @@ The home screen leads with **Continue** (the next unmastered lesson, auto-starts
 
 A scored Perform grows a streak, awards XP toward ranks (Rookie → Legend), and unlocks badges. Every 7 days of streak earns a **streak freeze** (max 2): miss a day and the next Perform spends a freeze to bridge the gap instead of resetting. The home screen shows the streak as *at risk* once yesterday's goal is the last one met, and as *frozen* when a freeze will save it. A **daily XP goal** (150 XP) fills a ring on the home screen and a bar on the results card. Practice steps still pay a little XP; only Perform counts for stars, streak and the daily bonus.
 
-Full-tempo Perform runs also record a local history of the last 60 performances (`padlab-history-v1`). Results compare the latest run with the previous one at the same lesson, tempo, note count and daily rules, and the studio's **Your last groove** card replays the latest ordinary performance directly on Perform at its saved tempo.
+Choose **8 pads · MPK Mini** to limit the daily to eight pads. PadLab also applies this limit for a factory MPK or a learned layout using only pads 1–8. Once you clear the daily, its chart and rules stay on the card until local midnight. A run from an expired daily keeps its ordinary score without clearing the new challenge.
+
+Full-tempo Perform runs record a local history of the last 60 performances. Results compare the latest run with the previous one at the same lesson, tempo, note count and daily rules, and the studio's **Your last groove** card replays the latest ordinary performance directly on Perform at its saved tempo.
 
 ## Jam studio
 
@@ -68,7 +70,9 @@ Open Jam from the studio to make your own four-bar beat on the 16-pad kit. Recor
 
 The performance view uses lane-coloured receptors and impact effects, a four-beat count-in and beat markers. **Focus view** hides the step strip, goals and on-screen pads to give the highway more room while input and the current run keep going. Reduced-motion preferences keep stationary hit feedback and remove decorative bursts, rings and popup movement.
 
-Progress (best accuracy and stars per lesson, plus XP / streak / rank in `padlab-profile-v1`) and settings persist in localStorage.
+During a lesson, **C** and **F** play pads 3 and 8. Press **K** to toggle the metronome, **H** to toggle Focus view, **M** to cycle playback modes and **Space** to start or stop. The bracket keys move between available steps.
+
+PadLab saves progress on this device. It imports existing profile and lesson data from localStorage into IndexedDB so tabs can update rewards together. Settings, performance history and compatible copies of the profile and lessons remain in localStorage. If IndexedDB is blocked, use one tab for practice to avoid conflicting saves.
 
 ## Add a lesson
 

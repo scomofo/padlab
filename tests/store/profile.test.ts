@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  DAILY_XP_GOAL, MAX_FREEZES, applyRun, dailyGoalMet, displayStreak, loadProfile, streakStatus, type Profile,
+  DAILY_XP_GOAL, MAX_FREEZES, applyRun, dailyGoalMet, displayStreak, loadProfile, saveProfile, streakStatus, type Profile,
 } from '../../src/store/profile'
 import { daysAgoKey, todayKey, yesterdayKey } from '../../src/lib/dates'
 import type { ScoreSummary } from '../../src/engine/scoring'
@@ -184,6 +184,8 @@ describe('applyRun', () => {
       ...empty(), xp: 240, streak: 6, lastGoalDate: daysAgoKey(2), freezes: 1,
       dailyXp: 140, dailyXpDate: todayKey(), dailyChallengeDate: todayKey(),
     }
+    saveProfile(profile)
+    const write = vi.spyOn(Storage.prototype, 'setItem')
     for (const missed of [
       summary({ perfect: 0, great: 0, good: 0, miss: 10, accuracy: 0, stars: 0, maxCombo: 0 }),
       summary({ perfect: 0, great: 0, good: 0, miss: 10, stray: 20, accuracy: 0, stars: 0, maxCombo: 0 }),
@@ -198,6 +200,7 @@ describe('applyRun', () => {
         dailyGoalHit: false, freezeUsed: false, freezesEarned: 0, dailyCleared: false,
       })
       expect(loadProfile()).toEqual(profile)
+      expect(write).not.toHaveBeenCalled()
     }
   })
 
@@ -206,6 +209,7 @@ describe('applyRun', () => {
       ...empty(), xp: 300, dailyXp: 200, dailyXpDate: yesterdayKey(),
       dailyChallengeDone: true, dailyChallengeDate: yesterdayKey(),
     }
+    saveProfile(profile)
     const award = applyRun({
       profile, lessonId: 'idle',
       summary: summary({ perfect: 0, great: 0, miss: 10, accuracy: 0, stars: 0, maxCombo: 0 }),
